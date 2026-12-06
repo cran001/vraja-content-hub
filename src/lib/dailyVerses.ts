@@ -78,7 +78,7 @@ export function validateDailyVerse(input: DailyVerseInput): ValidationResult<Dai
   const priority = integer(input.priority) ?? 0;
   const isActive = typeof input.isActive === 'boolean'
     ? input.isActive
-    : input.isActive === undefined || input.isActive === null || input.isActive === 'true';
+    : input.isActive === 'true';
 
   if (!/^[a-z0-9][a-z0-9_]*$/.test(scriptureId)) {
     errors.push('A valid scripture id is required.');

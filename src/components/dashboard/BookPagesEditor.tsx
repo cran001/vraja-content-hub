@@ -1,4 +1,4 @@
-/* eslint-disable @next/next/no-img-element -- CMS previews use local blob URLs and uploaded asset URLs without an image proxy. */
+/* eslint-disable @next/next/no-img-element -- CMS previews use local blob URLs and uploaded CDN asset URLs without an image proxy. */
 "use client";
 import { uploadKey } from '@/lib/uploadKey';
 
@@ -32,56 +32,89 @@ interface BookPagesEditorProps {
   onBack: () => void;
 }
 
+const getAuthHeaders = () => ({
+  Authorization: `Bearer ${typeof window !== 'undefined' ? localStorage.getItem('authToken') ?? '' : ''}`,
+});
+
+async function errorMessageFrom(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    return data?.message || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) {
   const { showToast } = useToast();
 
-  const [pages, setPages]         = useState<PageRow[]>([]);
-  const [loading, setLoading]     = useState(true);
+  const [pages, setPages] = useState<PageRow[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const [showDetails, setShowDetails]     = useState(false);
-  const [titleEdit, setTitleEdit]         = useState(book.title);
-  const [descEdit, setDescEdit]           = useState(book.description ?? '');
+  const [showDetails, setShowDetails] = useState(false);
+  const [titleEdit, setTitleEdit] = useState(book.title);
+  const [descEdit, setDescEdit] = useState(book.description ?? '');
+  const [currentCoverUrl, setCurrentCoverUrl] = useState<string | null>(book.cover_url);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverPreview, setCoverPreview] = useState<string | null>(null);
+  const [removeCover, setRemoveCover] = useState(false);
   const [savingDetails, setSavingDetails] = useState(false);
 
   const [pending, setPending] = useState<PendingPage[]>([]);
   const [uploading, setUploading] = useState(false);
 
-  const [savingPageId, setSavingPageId]   = useState<string | null>(null);
+  const [savingPageId, setSavingPageId] = useState<string | null>(null);
   const [deletingPageId, setDeletingPageId] = useState<string | null>(null);
-  const [reordering, setReordering]       = useState(false);
-
-  const authHeaders = { Authorization: `Bearer ${localStorage.getItem('authToken')}` };
+  const [reordering, setReordering] = useState(false);
 
   const loadPages = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/admin/book-pages?book_id=${book.id}`, { headers: authHeaders });
-      if (res.ok) setPages((await res.json()).items);
-    } catch {
-      showToast('Failed to load pages.', 'error');
+      const res = await fetch(`/api/admin/book-pages?book_id=${book.id}`, { headers: getAuthHeaders() });
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to load pages.'));
+      setPages((await res.json()).items);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load pages.', 'error');
     } finally {
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id, showToast]);
 
   useEffect(() => { loadPages(); }, [loadPages]);
 
-  // ── Book details ────────────────────────────────────
+  const handleCoverChange = (file: File | null) => {
+    if (coverPreview) URL.revokeObjectURL(coverPreview);
+    setCoverFile(file);
+    setCoverPreview(file ? URL.createObjectURL(file) : null);
+    if (file) setRemoveCover(false);
+  };
+
+  // ── Book details (supports cover replacement to CDN folder "library") ──
   const saveDetails = async () => {
     if (!titleEdit.trim()) { showToast('Title cannot be empty.', 'error'); return; }
     setSavingDetails(true);
     try {
+      const fd = new FormData();
+      fd.append('id', book.id);
+      fd.append('title', titleEdit.trim());
+      fd.append('description', descEdit.trim());
+      if (coverFile) fd.append('cover', coverFile);
+      if (removeCover && !coverFile) fd.append('remove_cover', 'true');
+
       const res = await fetch('/api/admin/books', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: book.id, title: titleEdit.trim(), description: descEdit.trim() }),
+        headers: getAuthHeaders(),
+        body: fd,
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to save details.'));
+      const updated = await res.json();
+      setCurrentCoverUrl(updated.cover_url ?? null);
+      handleCoverChange(null);
+      setRemoveCover(false);
       showToast('Book details saved.');
       setShowDetails(false);
-    } catch {
-      showToast('Failed to save details.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save details.', 'error');
     } finally {
       setSavingDetails(false);
     }
@@ -113,48 +146,48 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
   };
 
   const uploadPending = async () => {
-    // Capture indexes up front — the pending array changes shape as statuses update
     const queue = pending
       .map((p, i) => ({ page: p, index: i }))
       .filter(({ page }) => page.status !== 'done');
     if (queue.length === 0) return;
     setUploading(true);
     let ok = 0;
+    let firstError = '';
 
-    // Batches of 5, one request per page so titles travel with their image
-    for (let i = 0; i < queue.length; i += 5) {
-      const batch = queue.slice(i, i + 5);
-      await Promise.all(batch.map(async ({ page: pf, index }) => {
-        updatePending(index, { status: 'uploading' });
-        try {
-          const fd = new FormData();
-          fd.append('book_id', book.id);
-          fd.append('image_0', pf.file);
-          fd.append('title_0', pf.title.trim());
-          if (pf.text.trim()) fd.append('text_0', pf.text.trim());
+    // Upload sequentially so page numbers preserve the visual queue order.
+    for (const { page: pf, index } of queue) {
+      updatePending(index, { status: 'uploading' });
+      try {
+        const fd = new FormData();
+        fd.append('book_id', book.id);
+        fd.append('image_0', pf.file);
+        fd.append('title_0', pf.title.trim());
+        if (pf.text.trim()) fd.append('text_0', pf.text.trim());
 
-          const res = await fetch('/api/admin/book-pages', {
-            method: 'POST',
-            headers: { ...authHeaders, 'Idempotency-Key':uploadKey(pf.file,fd) },
-            body: fd,
-          });
-          if (!res.ok) throw new Error();
-          ok += 1;
-          updatePending(index, { status: 'done' });
-        } catch {
-          updatePending(index, { status: 'error' });
-        }
-      }));
+        const res = await fetch('/api/admin/book-pages', {
+          method: 'POST',
+          headers: { ...getAuthHeaders(), 'Idempotency-Key': uploadKey(pf.file, fd) },
+          body: fd,
+        });
+        if (!res.ok) throw new Error(await errorMessageFrom(res, `Upload failed (${res.status})`));
+        ok += 1;
+        updatePending(index, { status: 'done' });
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err.message : 'Upload failed';
+        updatePending(index, { status: 'error' });
+      }
     }
 
     setUploading(false);
     showToast(
-      `${ok} / ${queue.length} page(s) uploaded!`,
-      ok === queue.length ? 'success' : 'error'
+      ok === queue.length
+        ? `${ok} / ${queue.length} page(s) uploaded!`
+        : `${ok} / ${queue.length} page(s) uploaded${firstError ? ` — ${firstError}` : ''}`,
+      ok === queue.length ? 'success' : 'error',
     );
 
     setPending(prev => {
-      prev.filter(p => p.status !== 'done').forEach(p => URL.revokeObjectURL(p.preview));
+      prev.filter(p => p.status === 'done').forEach(p => URL.revokeObjectURL(p.preview));
       return prev.filter(p => p.status !== 'done');
     });
     loadPages();
@@ -170,15 +203,15 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
     try {
       const res = await fetch('/api/admin/book-pages', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: page.id, title: page.title, body_text: page.body_text ?? '' }),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to save page.'));
       const updated = await res.json();
       patchPage(page.id, updated);
       showToast(`Page ${page.page_number} saved.`);
-    } catch {
-      showToast('Failed to save page.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save page.', 'error');
     } finally {
       setSavingPageId(null);
     }
@@ -189,13 +222,13 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
     try {
       const res = await fetch('/api/admin/book-pages', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: page.id, is_active: !page.is_active }),
       });
-      if (!res.ok) throw new Error();
-    } catch {
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to toggle page.'));
+    } catch (err) {
       patchPage(page.id, { is_active: page.is_active });
-      showToast('Failed to toggle page.', 'error');
+      showToast(err instanceof Error ? err.message : 'Failed to toggle page.', 'error');
     }
   };
 
@@ -205,13 +238,13 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
     try {
       const res = await fetch(`/api/admin/book-pages?id=${page.id}&confirm=${page.id}`, {
         method: 'DELETE',
-        headers: authHeaders,
+        headers: getAuthHeaders(),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to delete page.'));
       setPages(prev => prev.filter(p => p.id !== page.id));
       showToast('Page deleted.');
-    } catch {
-      showToast('Failed to delete page.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete page.', 'error');
     } finally {
       setDeletingPageId(null);
     }
@@ -228,19 +261,20 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
     try {
       const res = await fetch('/api/admin/book-pages', {
         method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ reorder: { book_id: book.id, ordered_ids: reordered.map(p => p.id) } }),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) throw new Error(await errorMessageFrom(res, 'Failed to reorder pages.'));
       setPages((await res.json()).items);
-    } catch {
-      showToast('Failed to reorder pages.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to reorder pages.', 'error');
     } finally {
       setReordering(false);
     }
   };
 
-  // ── Render ──────────────────────────────────────────
+  const displayedCover = removeCover ? null : (coverPreview ?? currentCoverUrl);
+
   return (
     <div>
       <div className="toolbar">
@@ -276,6 +310,47 @@ export default function BookPagesEditor({ book, onBack }: BookPagesEditorProps) 
               onChange={e => setDescEdit(e.target.value)}
               rows={3}
             />
+          </div>
+          <div className="form-group" style={{ marginTop: '12px' }}>
+            <span className="form-label">Cover image (CDN folder: library)</span>
+            <div
+              className="drop-zone"
+              style={{ padding: '18px' }}
+              onClick={() => document.getElementById('edit-book-cover-input')?.click()}
+            >
+              {displayedCover ? (
+                <img
+                  src={displayedCover}
+                  alt="Book cover"
+                  style={{ maxHeight: '140px', maxWidth: '100%', objectFit: 'contain', borderRadius: 'var(--radius-sm)' }}
+                />
+              ) : (
+                <>
+                  <div className="drop-zone-icon">🖼️</div>
+                  <div className="drop-zone-text">Click to choose a cover image</div>
+                </>
+              )}
+            </div>
+            <input
+              id="edit-book-cover-input"
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={e => handleCoverChange(e.target.files?.[0] ?? null)}
+            />
+            {displayedCover && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginTop: '8px', alignSelf: 'flex-start' }}
+                onClick={() => {
+                  handleCoverChange(null);
+                  if (currentCoverUrl) setRemoveCover(true);
+                }}
+              >
+                ✕ Remove cover
+              </button>
+            )}
           </div>
           <button
             className="btn btn-primary btn-sm"

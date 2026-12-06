@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from 'react';
 import { useToast } from '@/context/ToastContext';
-import { uploadKey } from '@/lib/uploadKey';
 import {
   EVENT_TYPES,
   defaultParanaDate,
@@ -37,21 +36,24 @@ function paranaPreview(mode: ParanaMode, start: string, end: string): string {
 export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventFormProps) {
   const { showToast } = useToast();
 
-  const [title, setTitle]                 = useState(event?.title ?? '');
-  const [titleHi, setTitleHi]             = useState(event?.title_hi ?? '');
-  const [eventType, setEventType]         = useState(event?.event_type ?? '');
-  const [date, setDate]                   = useState(event?.event_date ?? '');
-  const [description, setDescription]     = useState(event?.description ?? '');
-  const [fasting, setFasting]             = useState(event?.fasting_guidelines ?? '');
-  const [timeSlot, setTimeSlot]           = useState(event?.time_slot ?? '');
-  const [detailsUrl, setDetailsUrl]       = useState(event?.details_url ?? '');
-  const [timingZone,setTimingZone] = useState(event?.timing_timezone ?? '');
-  const [timingLocation,setTimingLocation] = useState(event?.timing_location ?? '');
-  const [timingSource,setTimingSource] = useState(event?.timing_source ?? '');
-  const [applicability,setApplicability] = useState(event?.applicability ?? 'global');
-  const [scopeKey,setScopeKey] = useState(event?.scope_key ?? '');
-  const [isMajor, setIsMajor]             = useState(event?.is_major_event === true);
-  const [isActive, setIsActive]           = useState(event ? event.is_active !== false : false);
+  const [title, setTitle]                   = useState(event?.title ?? '');
+  const [titleHi, setTitleHi]               = useState(event?.title_hi ?? '');
+  const [eventType, setEventType]           = useState(event?.event_type ?? '');
+  const [date, setDate]                     = useState(event?.event_date ?? '');
+  const [description, setDescription]       = useState(event?.description ?? '');
+  const [descriptionHi, setDescriptionHi]   = useState(event?.description_hi ?? '');
+  const [fasting, setFasting]               = useState(event?.fasting_guidelines ?? '');
+  const [fastingHi, setFastingHi]           = useState(event?.fasting_guidelines_hi ?? '');
+  const [timeSlot, setTimeSlot]             = useState(event?.time_slot ?? '');
+  const [detailsUrl, setDetailsUrl]         = useState(event?.details_url ?? '');
+  const [timingZone, setTimingZone]         = useState(event?.timing_timezone ?? '');
+  const [timingLocation, setTimingLocation] = useState(event?.timing_location ?? '');
+  const [timingSource, setTimingSource]     = useState(event?.timing_source ?? '');
+  const [applicability, setApplicability]   = useState(event?.applicability ?? 'global');
+  const [scopeKey, setScopeKey]             = useState(event?.scope_key ?? '');
+  const [isMajor, setIsMajor]               = useState(event?.is_major_event === true);
+  const [isActive, setIsActive]             = useState(event ? event.is_active !== false : true);
+  const [cancelled, setCancelled]           = useState(event?.cancelled === true);
 
   const [paranaMode, setParanaMode]       = useState<ParanaMode>(paranaModeOf(event));
   const [paranaStart, setParanaStart]     = useState(event?.parana_start_time ?? '');
@@ -60,9 +62,7 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
   // Until the editor edits it themselves, the parana date follows the fast date + 1.
   const [paranaDateTouched, setParanaDateTouched] = useState(Boolean(event?.parana_date));
 
-  const [image, setImage]                 = useState<File | null>(null);
-  const [imagePreview, setImagePreview]   = useState<string | null>(null);
-  const [removeImage, setRemoveImage]     = useState(false);
+  const [duplicates, setDuplicates]       = useState<{ id: string; title: string; event_date: string }[]>([]);
   const [errors, setErrors]               = useState<string[]>([]);
   const [saving, setSaving]               = useState(false);
 
@@ -76,7 +76,14 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
     eventType,
     date,
     description,
+    descriptionHi,
     fastingGuidelines: fasting,
+    fastingGuidelinesHi: fastingHi,
+    applicability,
+    scopeKey,
+    timingLocation,
+    timingTimezone: paranaMode !== 'none' ? (timingZone || 'Asia/Kolkata') : timingZone,
+    timingSource,
     timeSlot,
     detailsUrl,
     paranaType: paranaMode,
@@ -85,73 +92,79 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
     paranaEndTime: paranaMode === 'window' ? paranaEnd : null,
     isMajorEvent: isMajor,
     isActive,
+    cancelled,
   }), [
-    title, titleHi, eventType, date, description, fasting, timeSlot, detailsUrl,
-    paranaMode, effectiveParanaDate, paranaStart, paranaEnd, isMajor, isActive,
+    title, titleHi, eventType, date, description, descriptionHi, fasting, fastingHi,
+    applicability, scopeKey, timingLocation, timingZone, timingSource,
+    timeSlot, detailsUrl, paranaMode, effectiveParanaDate, paranaStart, paranaEnd,
+    isMajor, isActive, cancelled,
   ]);
 
-  const handleImage = (file: File | null) => {
-    if (imagePreview) URL.revokeObjectURL(imagePreview);
-    setImage(file);
-    setImagePreview(file ? URL.createObjectURL(file) : null);
-    if (file) setRemoveImage(false);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    // The same validator the API runs, so the form cannot submit a shape the API would reject.
+  const submitPayload = async (confirmDuplicate: boolean) => {
     const validated = validateDatedEvent(input);
-    if (!validated.ok) {
-      setErrors(validated.errors);
-      showToast(validated.errors[0], 'error');
+    const localErrors = validated.ok ? [] : [...validated.errors];
+    if (paranaMode !== 'none' && (!input.timingLocation?.trim() || !input.timingTimezone?.trim() || !input.timingSource?.trim())) {
+      localErrors.push('Parana timing requires a timing location key, IANA timezone, and timing source.');
+    }
+
+    if (localErrors.length > 0 || !validated.ok) {
+      setErrors(localErrors);
+      showToast(localErrors[0], 'error');
       return;
     }
+
     setErrors([]);
     const value = validated.value;
 
     setSaving(true);
     try {
-      const fd = new FormData();
-      fd.append('timing_timezone',timingZone);
-      fd.append('timing_location',timingLocation);
-      fd.append('timing_source',timingSource);
-      fd.append('applicability',applicability);
-      fd.append('scope_key',scopeKey);
-      if (event) fd.append('id', event.id);
-      fd.append('title', value.title);
-      if (value.titleHi) fd.append('title_hi', value.titleHi);
-      fd.append('event_type', value.eventType);
-      fd.append('date', value.date);
-      fd.append('description', value.description);
-      if (value.fastingGuidelines) fd.append('fasting_guidelines', value.fastingGuidelines);
-      if (value.timeSlot) fd.append('time_slot', value.timeSlot);
-      if (value.detailsUrl) fd.append('details_url', value.detailsUrl);
-
-      // Parana travels as a complete set or as an explicit clear — never half of one.
-      fd.append('parana_type', value.paranaType ?? 'none');
-      if (value.paranaStartTime && value.paranaDate) {
-        fd.append('parana_date', value.paranaDate);
-        fd.append('parana_start_time', value.paranaStartTime);
-        if (value.paranaEndTime) fd.append('parana_end_time', value.paranaEndTime);
-      }
-
-      fd.append('is_major_event', String(value.isMajorEvent));
-      fd.append('is_active', String(value.isActive));
-      if (image) fd.append('image', image);
-      if (removeImage && !image) fd.append('remove_image', 'true');
+      const payload: Record<string, unknown> = {
+        ...(event ? { id: event.id } : {}),
+        title: value.title,
+        title_hi: value.titleHi,
+        event_type: value.eventType,
+        date: value.date,
+        description: value.description,
+        description_hi: value.descriptionHi,
+        fasting_guidelines: value.fastingGuidelines,
+        fasting_guidelines_hi: value.fastingGuidelinesHi,
+        applicability: value.applicability,
+        scope_key: value.scopeKey,
+        timing_location: value.timingLocation,
+        timing_timezone: value.timingTimezone,
+        timing_source: value.timingSource,
+        time_slot: value.timeSlot,
+        details_url: value.detailsUrl,
+        parana_type: value.paranaType ?? 'none',
+        parana_date: value.paranaStartTime && value.paranaDate ? value.paranaDate : null,
+        parana_start_time: value.paranaStartTime ?? null,
+        parana_end_time: value.paranaEndTime ?? null,
+        is_major_event: value.isMajorEvent,
+        is_active: value.isActive,
+        cancelled: value.cancelled,
+        ...(confirmDuplicate ? { confirm_duplicate: true } : {}),
+      };
 
       const res = await fetch('/api/admin/dated-events', {
         method: event ? 'PUT' : 'POST',
-        headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}`, ...(image ? {'Idempotency-Key':uploadKey(image,fd)}:{}) },
-        body: fd,
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem('authToken')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
       });
+
+      const data = await res.json().catch(() => null);
+      if (res.status === 409 && Array.isArray(data?.details?.duplicates)) {
+        setDuplicates(data.details.duplicates);
+        throw new Error(data.message ?? 'Possible duplicate event.');
+      }
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
         if (Array.isArray(data?.errors)) setErrors(data.errors);
         throw new Error(data?.message ?? 'Failed to save the event.');
       }
 
+      setDuplicates([]);
       showToast(event ? 'Event updated.' : 'Event created.');
       onSaved();
     } catch (error) {
@@ -161,7 +174,10 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
     }
   };
 
-  const existingImage = removeImage ? null : event?.image_url ?? null;
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitPayload(false);
+  };
 
   return (
     <form className="card" onSubmit={handleSubmit} style={{ maxWidth: '760px' }}>
@@ -174,8 +190,8 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
         </button>
       </div>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', margin: '6px 0 20px' }}>
-        Served to the app by <code>/api/v1/events/dated</code>. Hidden events are withheld from
-        the feed entirely.
+        Served to the app by <code>/api/v1/events/dated</code>. Hidden or cancelled events are withheld
+        from the public feed.
       </p>
 
       {errors.length > 0 && (
@@ -186,6 +202,28 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
           <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.85rem', color: 'var(--danger)' }}>
             {errors.map((message, index) => <li key={index}>{message}</li>)}
           </ul>
+        </div>
+      )}
+
+      {duplicates.length > 0 && (
+        <div
+          className="card"
+          style={{ borderColor: 'rgba(251,191,36,0.45)', background: 'rgba(251,191,36,0.08)', marginBottom: '18px' }}
+        >
+          <p style={{ margin: '0 0 8px', fontSize: '0.88rem', fontWeight: 600 }}>
+            Similar event(s) already exist on this date:
+          </p>
+          <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '0.84rem' }}>
+            {duplicates.map(d => <li key={d.id}>{d.title} ({d.event_date})</li>)}
+          </ul>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={saving}
+            onClick={() => void submitPayload(true)}
+          >
+            Confirm &amp; Save Duplicate
+          </button>
         </div>
       )}
 
@@ -243,52 +281,104 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
         </div>
       </div>
 
-        <div className="card" style={{marginTop:16}}><h3>Applicability and timing source</h3><p>Hub clock times require a location and timezone. Other locations use the Android calculation source.</p>
-          <label className="form-group">Applicability<select className="form-select" value={applicability} onChange={e=>setApplicability(e.target.value)}>{['global','tradition','region','location'].map(v=><option key={v}>{v}</option>)}</select></label>
-          <label className="form-group">Scope key<input className="form-input" value={scopeKey} onChange={e=>setScopeKey(e.target.value)}/></label>
-          <label className="form-group">Timing location key<input className="form-input" placeholder="e.g. in-mumbai" value={timingLocation} onChange={e=>setTimingLocation(e.target.value)}/></label>
-          <label className="form-group">IANA timezone<input className="form-input" placeholder="e.g. Asia/Kolkata" value={timingZone} onChange={e=>setTimingZone(e.target.value)}/></label>
-          <label className="form-group">Timing source<textarea className="form-textarea" value={timingSource} onChange={e=>setTimingSource(e.target.value)}/></label>
+      <div className="card" style={{ marginTop: 16 }}>
+        <h3 style={{ marginTop: 0 }}>Applicability and timing source</h3>
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          Hub clock times require a location, IANA timezone, and source. Non-global scopes require a scope key.
+        </p>
+        <div className="grid-2">
+          <label className="form-group">
+            <span className="form-label">Applicability</span>
+            <select className="form-select" value={applicability} onChange={e => setApplicability(e.target.value)}>
+              {['global', 'tradition', 'region', 'location'].map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="form-group">
+            <span className="form-label">Scope key {applicability !== 'global' ? '*' : ''}</span>
+            <input className="form-input" value={scopeKey} onChange={e => setScopeKey(e.target.value)} placeholder="e.g. iskcon or in-mumbai" />
+          </label>
         </div>
-        <div className="form-group" style={{ marginTop: '16px' }}>
-        <label className="form-label" htmlFor="event-description">Description</label>
-        <textarea
-          id="event-description"
-          className="form-textarea"
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          placeholder="What the day commemorates, shown on the event detail screen"
-          rows={4}
-        />
+        <div className="grid-2" style={{ marginTop: 12 }}>
+          <label className="form-group">
+            <span className="form-label">Timing location key</span>
+            <input className="form-input" placeholder="e.g. in-mumbai" value={timingLocation} onChange={e => setTimingLocation(e.target.value)} />
+          </label>
+          <label className="form-group">
+            <span className="form-label">IANA timezone</span>
+            <input className="form-input" placeholder="e.g. Asia/Kolkata" value={timingZone} onChange={e => setTimingZone(e.target.value)} />
+          </label>
+        </div>
+        <label className="form-group" style={{ marginTop: 12 }}>
+          <span className="form-label">Timing source</span>
+          <textarea className="form-textarea" rows={2} value={timingSource} onChange={e => setTimingSource(e.target.value)} />
+        </label>
       </div>
 
-      <div className="form-group" style={{ marginTop: '16px' }}>
-        <label className="form-label" htmlFor="event-fasting">Fasting guidelines</label>
-        <textarea
-          id="event-fasting"
-          className="form-textarea"
-          value={fasting}
-          onChange={e => setFasting(e.target.value)}
-          placeholder="e.g. Fast from grains and beans until sunset."
-          rows={3}
-        />
+      <div className="grid-2" style={{ marginTop: '16px' }}>
+        <div className="form-group">
+          <label className="form-label" htmlFor="event-description">Description</label>
+          <textarea
+            id="event-description"
+            className="form-textarea"
+            value={description}
+            onChange={e => setDescription(e.target.value)}
+            placeholder="What the day commemorates, shown on the event detail screen"
+            rows={4}
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label" htmlFor="event-description-hi">Hindi description</label>
+          <textarea
+            id="event-description-hi"
+            className="form-textarea"
+            value={descriptionHi}
+            onChange={e => setDescriptionHi(e.target.value)}
+            placeholder="Optional Hindi description"
+            rows={4}
+          />
+        </div>
+      </div>
+
+      <div className="grid-2" style={{ marginTop: '16px' }}>
+        <div className="form-group">
+          <label className="form-label" htmlFor="event-fasting">Fasting guidelines</label>
+          <textarea
+            id="event-fasting"
+            className="form-textarea"
+            value={fasting}
+            onChange={e => setFasting(e.target.value)}
+            placeholder="e.g. Fast from grains and beans until sunset."
+            rows={3}
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label" htmlFor="event-fasting-hi">Hindi fasting guidelines</label>
+          <textarea
+            id="event-fasting-hi"
+            className="form-textarea"
+            value={fastingHi}
+            onChange={e => setFastingHi(e.target.value)}
+            placeholder="Optional Hindi fasting guidelines"
+            rows={3}
+          />
+        </div>
       </div>
 
       <hr className="divider" />
 
-      {/* ── Parana ───────────────────────────────────────── */}
       <h4 className="card-title" style={{ marginBottom: '4px' }}>Parana — breaking the fast</h4>
       <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: '0 0 14px' }}>
         A window needs both times. Choose <strong>after a time</strong> for the boundary case where
-        Hari Vasara ends past one-third of daylight, so the fast may only be broken past that
-        moment — the app then shows &ldquo;Parana after 10:50&rdquo; with no closing time.
+        Hari Vasara ends past one-third of daylight.
       </p>
 
       <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap', marginBottom: '14px' }}>
         {([
-          ['none',   'No parana timing'],
+          ['none', 'No parana timing'],
           ['window', 'Window (start and end)'],
-          ['after',  'After a time (no end)'],
+          ['after', 'After a time (no end)'],
         ] as [ParanaMode, string][]).map(([mode, label]) => (
           <label
             key={mode}
@@ -299,7 +389,10 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
               name="parana-mode"
               value={mode}
               checked={paranaMode === mode}
-              onChange={() => setParanaMode(mode)}
+              onChange={() => {
+                setParanaMode(mode);
+                if (mode !== 'none' && !timingZone) setTimingZone('Asia/Kolkata');
+              }}
             />
             {label}
           </label>
@@ -390,43 +483,6 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
         </div>
       </div>
 
-      <div className="form-group" style={{ marginTop: '16px' }}>
-        <span className="form-label">Banner image</span>
-        <div className="drop-zone" onClick={() => document.getElementById('event-image-input')?.click()}>
-          {imagePreview || existingImage ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={imagePreview ?? existingImage ?? ''}
-              alt="Event banner"
-              style={{ maxHeight: '180px', maxWidth: '100%', objectFit: 'contain', borderRadius: 'var(--radius-sm)' }}
-            />
-          ) : (
-            <>
-              <div className="drop-zone-icon">🖼️</div>
-              <div className="drop-zone-text">Click to choose a banner</div>
-              <div className="drop-zone-hint">Optional — shown on the event card and detail screen</div>
-            </>
-          )}
-        </div>
-        <input
-          id="event-image-input"
-          type="file"
-          accept="image/*"
-          hidden
-          onChange={e => handleImage(e.target.files?.[0] ?? null)}
-        />
-        {(image || existingImage) && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            style={{ marginTop: '8px', alignSelf: 'flex-start' }}
-            onClick={() => { handleImage(null); if (event?.image_url) setRemoveImage(true); }}
-          >
-            ✕ Remove image
-          </button>
-        )}
-      </div>
-
       <div style={{ display: 'flex', gap: '26px', flexWrap: 'wrap', marginTop: '20px' }}>
         <div className="toggle-wrap" onClick={() => setIsMajor(!isMajor)} role="presentation">
           <div className={`toggle ${isMajor ? 'on' : ''}`} />
@@ -436,6 +492,12 @@ export default function DatedEventForm({ event, onSaved, onCancel }: DatedEventF
           <div className={`toggle ${isActive ? 'on' : ''}`} />
           <span className="toggle-label">{isActive ? 'Live in the app' : 'Hidden'}</span>
         </div>
+        {event && (
+          <div className="toggle-wrap" onClick={() => setCancelled(!cancelled)} role="presentation">
+            <div className={`toggle ${cancelled ? 'on' : ''}`} />
+            <span className="toggle-label">{cancelled ? 'Cancelled' : 'Not cancelled'}</span>
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'flex', gap: '10px', marginTop: '24px' }}>

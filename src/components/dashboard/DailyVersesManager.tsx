@@ -141,12 +141,15 @@ export default function DailyVersesManager() {
         method: 'PUT', headers: authHeaders(),
         body: JSON.stringify({ id: item.id, is_active: !item.is_active }),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message || 'Unable to update daily verse visibility.');
+      }
       setItems(current => current.map(row => row.id === item.id
         ? { ...row, is_active: !row.is_active }
         : row));
-    } catch {
-      showToast('Unable to update daily verse visibility.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to update daily verse visibility.', 'error');
     }
   };
 
@@ -156,11 +159,14 @@ export default function DailyVersesManager() {
       const res = await fetch(`/api/admin/daily-verses?id=${item.id}&confirm=${item.id}`, {
         method: 'DELETE', headers: authHeaders(),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message || 'Unable to delete daily verse.');
+      }
       setItems(current => current.filter(row => row.id !== item.id));
       showToast('Daily verse deleted.');
-    } catch {
-      showToast('Unable to delete daily verse.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to delete daily verse.', 'error');
     }
   };
 

@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withAdmin } from '@/lib/admin';
 import { query } from '@/lib/db';
-import { assetBatch } from '@/lib/mediaUpload';
+import { assetBatch, createCdnGateway } from '@/lib/mediaUpload';
 import { ApiError, failure, uuid } from '@/lib/api';
-import { contentText,contentPatch } from '@/lib/contentFields';
+import { contentText, contentPatch } from '@/lib/contentFields';
+
+const libraryGateway = createCdnGateway('library');
 
 export const GET=withAdmin(async(req:NextRequest)=>{
   try {const id=uuid(req.nextUrl.searchParams.get('book_id'));return NextResponse.json({items:(await query('SELECT * FROM book_pages WHERE book_id=$1 ORDER BY page_number,id',[id])).rows});}
@@ -26,7 +28,7 @@ export const POST=withAdmin(async(req:NextRequest)=>{
         items.push((await query('INSERT INTO book_pages(book_id,page_number,title,body_text,public_id,image_url,thumbnail_url) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',[id,last+i+1,m.title??`Page ${last+i+1}`,m.text,a.public_id,a.original_url,a.thumbnail_url])).rows[0]);
       }
       return {items,message:`${items.length} pages saved.`};
-    });
+    }, libraryGateway);
     return NextResponse.json(result,{status:201});
   }catch(error){return failure(error);}
 },false,false);

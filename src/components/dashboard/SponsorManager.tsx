@@ -1,47 +1,58 @@
 "use client";
 
 import { uploadKey } from '@/lib/uploadKey';
-
 import { useState, useRef, ChangeEvent, useEffect, useCallback } from 'react';
 import { useToast } from '@/context/ToastContext';
 
 interface Sponsor {
-  id: string; name: string; title: string | null;
-  thumbnail_url: string; original_url: string;
-  is_active: boolean; created_at: string;
+  id: string;
+  name: string;
+  title: string | null;
+  thumbnail_url: string;
+  original_url: string;
+  is_active: boolean;
+  created_at: string;
 }
+
+const getAuthHeader = () => ({
+  Authorization: `Bearer ${typeof window !== 'undefined' ? localStorage.getItem('authToken') ?? '' : ''}`,
+});
 
 export default function SponsorManager() {
   const { showToast } = useToast();
-  const inputRef      = useRef<HTMLInputElement>(null);
-  const [sponsors,    setSponsors]   = useState<Sponsor[]>([]);
-  const [loading,     setLoading]    = useState(true);
-  const [file,        setFile]       = useState<File | null>(null);
-  const [preview,     setPreview]    = useState('');
-  const [name,        setName]       = useState('');
-  const [uploading,   setUploading]  = useState(false);
-  const [togglingId,  setTogglingId] = useState<string | null>(null);
-  const [deletingId,  setDeletingId] = useState<string | null>(null);
-
-  const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : '';
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [sponsors, setSponsors] = useState<Sponsor[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState('');
+  const [name, setName] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const fetchSponsors = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch('/api/admin/wallpapers?content_type=sponsor', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: getAuthHeader(),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data?.message || 'Failed to load sponsors.');
       setSponsors(data.items ?? []);
-    } catch { showToast('Failed to load sponsors.', 'error'); }
-    finally { setLoading(false); }
-  }, [token, showToast]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load sponsors.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
 
   useEffect(() => { fetchSponsors(); }, [fetchSponsors]);
 
   const handleFile = (fl: FileList | null) => {
     if (!fl || fl.length === 0) return;
-    setFile(fl[0]); setPreview(URL.createObjectURL(fl[0]));
+    if (preview) URL.revokeObjectURL(preview);
+    setFile(fl[0]);
+    setPreview(URL.createObjectURL(fl[0]));
   };
 
   const handleUpload = async () => {
@@ -55,14 +66,23 @@ export default function SponsorManager() {
     fd.append('is_sponsor', 'true');
     try {
       const res = await fetch('/api/admin/wallpapers', {
-        method: 'POST', headers: { 'Idempotency-Key': uploadKey(file, fd), Authorization: `Bearer ${token}` }, body: fd,
+        method: 'POST',
+        headers: { 'Idempotency-Key': uploadKey(file, fd), ...getAuthHeader() },
+        body: fd,
       });
-      if (!res.ok) throw new Error();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message || 'Upload failed.');
       showToast('Sponsor uploaded!');
-      setFile(null); setPreview(''); setName('');
+      if (preview) URL.revokeObjectURL(preview);
+      setFile(null);
+      setPreview('');
+      setName('');
       fetchSponsors();
-    } catch { showToast('Upload failed.', 'error'); }
-    finally { setUploading(false); }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Upload failed.', 'error');
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleToggle = async (s: Sponsor) => {
@@ -70,14 +90,18 @@ export default function SponsorManager() {
     try {
       const res = await fetch('/api/admin/wallpapers', {
         method: 'PUT',
-        headers: { 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
         body: JSON.stringify({ id: s.id, is_active: !s.is_active }),
       });
-      if (!res.ok) throw new Error();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message || 'Toggle failed.');
       showToast(`Sponsor ${!s.is_active ? 'activated' : 'deactivated'}.`, 'info');
       fetchSponsors();
-    } catch { showToast('Toggle failed.', 'error'); }
-    finally { setTogglingId(null); }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Toggle failed.', 'error');
+    } finally {
+      setTogglingId(null);
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -85,22 +109,26 @@ export default function SponsorManager() {
     setDeletingId(id);
     try {
       const res = await fetch(`/api/admin/wallpapers?id=${id}&confirm=${id}`, {
-        method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
+        method: 'DELETE',
+        headers: getAuthHeader(),
       });
-      if (!res.ok) throw new Error();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message || 'Delete failed.');
       showToast('Sponsor deleted.', 'info');
       fetchSponsors();
-    } catch { showToast('Delete failed.', 'error'); }
-    finally { setDeletingId(null); }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Delete failed.', 'error');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
-    <div style={{ display:'grid', gridTemplateColumns:'1fr 320px', gap:'24px', alignItems:'start' }}>
-      {/* Sponsor grid */}
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: '24px', alignItems: 'start' }}>
       <div>
         <h3 className="card-title">Active Sponsor Banners</h3>
         {loading ? (
-          <div style={{ textAlign:'center', padding:'40px' }}><span className="spinner" /></div>
+          <div style={{ textAlign: 'center', padding: '40px' }}><span className="spinner" /></div>
         ) : sponsors.length === 0 ? (
           <div className="empty-state"><div className="empty-icon">💼</div><p className="empty-text">No sponsors yet</p></div>
         ) : (
@@ -112,23 +140,23 @@ export default function SponsorManager() {
                 <div className="img-card-body">
                   <div className="img-card-name">{s.name}</div>
                   <div className="img-card-meta">{new Date(s.created_at).toLocaleDateString()}</div>
-                  <div className="img-card-actions" style={{ flexWrap:'wrap' }}>
+                  <div className="img-card-actions" style={{ flexWrap: 'wrap' }}>
                     <div
                       className="toggle-wrap"
-                      style={{ cursor:'pointer' }}
-                      onClick={()=>handleToggle(s)}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => handleToggle(s)}
                     >
                       {togglingId === s.id
                         ? <span className="spinner" />
                         : <div className={`toggle ${s.is_active ? 'on' : ''}`} />
                       }
-                      <span className="toggle-label" style={{ fontSize:'0.72rem' }}>
+                      <span className="toggle-label" style={{ fontSize: '0.72rem' }}>
                         {s.is_active ? 'Live' : 'Off'}
                       </span>
                     </div>
                     <button
                       className="btn btn-sm btn-danger"
-                      onClick={()=>handleDelete(s.id)}
+                      onClick={() => handleDelete(s.id)}
                       disabled={deletingId === s.id}
                     >
                       {deletingId === s.id ? <span className="spinner" /> : '✕'}
@@ -141,22 +169,21 @@ export default function SponsorManager() {
         )}
       </div>
 
-      {/* Upload */}
-      <div className="card" style={{ display:'flex', flexDirection:'column', gap:'16px' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
         <h3 className="card-title">Add Sponsor</h3>
-        <div className="drop-zone" style={{ padding:'24px' }} onClick={()=>inputRef.current?.click()}>
+        <div className="drop-zone" style={{ padding: '24px' }} onClick={() => inputRef.current?.click()}>
           {preview
             /* eslint-disable-next-line @next/next/no-img-element */
-            ? <img src={preview} alt="preview" style={{ maxHeight:'120px', borderRadius:'8px', objectFit:'cover' }} />
+            ? <img src={preview} alt="preview" style={{ maxHeight: '120px', borderRadius: '8px', objectFit: 'cover' }} />
             : <><div className="drop-zone-icon">💼</div><div className="drop-zone-hint">Click to select banner</div></>
           }
-          <input ref={inputRef} type="file" accept="image/*" hidden onChange={(e:ChangeEvent<HTMLInputElement>)=>handleFile(e.target.files)} />
+          <input ref={inputRef} type="file" accept="image/*" hidden onChange={(e: ChangeEvent<HTMLInputElement>) => handleFile(e.target.files)} />
         </div>
         <div className="form-group">
           <label className="form-label">Sponsor Name</label>
-          <input className="form-input" value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. ISKCON Mayapur" />
+          <input className="form-input" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. ISKCON Mayapur" />
         </div>
-        <button className="btn btn-primary" onClick={handleUpload} disabled={uploading || !file} style={{ justifyContent:'center' }}>
+        <button className="btn btn-primary" onClick={handleUpload} disabled={uploading || !file} style={{ justifyContent: 'center' }}>
           {uploading ? <><span className="spinner" /> Uploading…</> : '💼 Add Sponsor'}
         </button>
       </div>

@@ -6,11 +6,23 @@ type Row=Record<string,unknown>;
 const collections=['daily_verses','scriptures','wallpapers','dated_events','books','quotes'];
 const labels:Record<string,string>={source_name:'Source / author',source_url:'Source URL',translator:'Translator',edition:'Edition',provenance:'Provenance and permission evidence',rights_status:'Rights status',reviewer_notes:'Reviewer notes',translation_locale:'Translation language',description_hi:'Hindi description',fasting_guidelines_hi:'Hindi fasting guidance',applicability:'Applicability',scope_key:'Tradition / region / location key',timing_timezone:'Timing timezone (IANA)',timing_location:'Timing location key',timing_source:'Timing source',description:'Image description',alt_text:'Alt text',deity:'Deity',temple:'Temple',location:'Place',credit:'Artist / photographer credit',locale:'Language'};
 const shared=['source_name','source_url','translator','edition','provenance','rights_status','reviewer_notes'];
-export async function adminFetch(url:string,options:RequestInit={}){
-  const response=await fetch(url,{...options,headers:{Authorization:`Bearer ${localStorage.getItem('authToken')}`,'Content-Type':'application/json',...options.headers}});
-  const data=await response.json();
-  if(!response.ok)throw new Error(data.message??'Request failed.');
-  return data;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function adminFetch<T = any>(url:string,options:RequestInit={}):Promise<T>{
+  const headers = new Headers(options.headers);
+  if (!headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${typeof window !== 'undefined' ? localStorage.getItem('authToken') ?? '' : ''}`);
+  }
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const response = await fetch(url, { ...options, headers });
+  const text = await response.text();
+  let data: Record<string, unknown> | null = null;
+  try { data = text ? JSON.parse(text) as Record<string, unknown> : null; } catch { data = null; }
+  if (!response.ok) {
+    throw new Error(typeof data?.message === 'string' ? data.message : `Request failed (${response.status}).`);
+  }
+  return (data ?? {}) as T;
 }
 
 export default function EditorialWorkbench(){

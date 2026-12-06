@@ -35,8 +35,7 @@ const NAV_GROUPS: NavGroup[] = [
     id: 'calendar', icon: '📅', label: 'Calendar',
     children: [
       { id: 'dated-events',     icon: '🗓️', label: 'Dated Events'     },
-      { id: 'calendar-uploads', icon: '🗓️', label: 'Calendar Manager' },
-      { id: 'panchang-preview', icon: '🌙', label: 'Panchang Preview'  },
+      { id: 'panchang-preview', icon: '🌙', label: 'Panchang'         },
     ],
   },
   {

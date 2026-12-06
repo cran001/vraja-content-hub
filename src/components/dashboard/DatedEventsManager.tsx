@@ -12,7 +12,9 @@ export interface DatedEventRowUi {
   event_type: string;
   event_date: string;
   description: string | null;
+  description_hi?: string | null;
   fasting_guidelines: string | null;
+  fasting_guidelines_hi?: string | null;
   parana_date: string | null;
   parana_start_time: string | null;
   parana_end_time: string | null;
@@ -20,6 +22,7 @@ export interface DatedEventRowUi {
   time_slot: string | null;
   is_major_event: boolean;
   is_active: boolean;
+  cancelled?: boolean;
   image_url: string | null;
   details_url: string | null;
   timing_timezone?: string | null;
@@ -78,10 +81,13 @@ export default function DatedEventsManager() {
       const res = await fetch(`/api/admin/dated-events${suffix}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` },
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? 'Failed to load events.');
+      }
       setEvents((await res.json()).items);
-    } catch {
-      showToast('Failed to load events.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to load events.', 'error');
     } finally {
       setLoading(false);
     }
@@ -104,10 +110,15 @@ export default function DatedEventsManager() {
         },
         body: JSON.stringify({ id: event.id, is_active: next }),
       });
-      if (!res.ok) throw new Error();
-    } catch {
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? 'Failed to update the event.');
+      }
+      const updated = await res.json();
+      setEvents(prev => prev.map(e => (e.id === event.id ? updated : e)));
+    } catch (error) {
       setEvents(prev => prev.map(e => (e.id === event.id ? { ...e, is_active: event.is_active } : e)));
-      showToast('Failed to update the event.', 'error');
+      showToast(error instanceof Error ? error.message : 'Failed to update the event.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -121,11 +132,14 @@ export default function DatedEventsManager() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` },
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? 'Failed to delete the event.');
+      }
       setEvents(prev => prev.filter(e => e.id !== event.id));
       showToast('Event deleted.');
-    } catch {
-      showToast('Failed to delete the event.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to delete the event.', 'error');
     } finally {
       setBusyId(null);
     }

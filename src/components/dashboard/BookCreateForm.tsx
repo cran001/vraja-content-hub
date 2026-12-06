@@ -48,6 +48,7 @@ export default function BookCreateForm({ onCreated }: BookCreateFormProps) {
         throw new Error(data?.message ?? 'Failed to create book.');
       }
 
+      if (coverPreview) URL.revokeObjectURL(coverPreview);
       showToast('Book created! Open it from the library to add pages.');
       onCreated();
     } catch (error) {

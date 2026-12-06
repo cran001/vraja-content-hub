@@ -59,10 +59,13 @@ export default function BooksManager({ onAddNew }: BooksManagerProps) {
         },
         body: JSON.stringify({ id: book.id, is_active: next }),
       });
-      if (!res.ok) throw new Error();
-    } catch {
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.message || 'Failed to update book.');
+      }
+    } catch (error) {
       setBooks(prev => prev.map(b => (b.id === book.id ? { ...b, is_active: book.is_active } : b)));
-      showToast('Failed to update book.', 'error');
+      showToast(error instanceof Error ? error.message : 'Failed to update book.', 'error');
     } finally {
       setTogglingId(null);
     }
@@ -76,11 +79,14 @@ export default function BooksManager({ onAddNew }: BooksManagerProps) {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` },
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.message || 'Failed to delete book.');
+      }
       setBooks(prev => prev.filter(b => b.id !== book.id));
       showToast('Book deleted.');
-    } catch {
-      showToast('Failed to delete book.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to delete book.', 'error');
     } finally {
       setDeletingId(null);
     }

@@ -13,9 +13,10 @@ import SponsorManager from '@/components/dashboard/SponsorManager';
 import GalleryTab from '@/components/dashboard/GalleryTab';
 import BooksManager from '@/components/dashboard/BooksManager';
 import BookCreateForm from '@/components/dashboard/BookCreateForm';
-import EditorialWorkbench, { DailyPreview, CalendarPreview, PanchangPreview, ReadinessDashboard } from '@/components/dashboard/EditorialWorkbench';
+import EditorialWorkbench, { DailyPreview, CalendarPreview, ReadinessDashboard } from '@/components/dashboard/EditorialWorkbench';
 import { StoryEditor, QuoteEditor, ContributionEditor } from '@/components/dashboard/StoryQuoteEditors';
 import DatedEventsManager from '@/components/dashboard/DatedEventsManager';
+import PanchangManager from '@/components/dashboard/PanchangManager';
 import ScripturesManager from '@/components/dashboard/ScripturesManager';
 import DailyVersesManager from '@/components/dashboard/DailyVersesManager';
 
@@ -24,14 +25,14 @@ interface Category { id: string; name: string; parent_id: string | null; level: 
 const TAB_META: Record<string, { title: string; description: string }> = {
   readiness: { title: 'Content readiness', description: 'Editorial coverage, missing sources and recent actions. Device sync is not measured here.' },
   publishing: { title: 'Review and publishing', description: 'Review sources, translations and metadata before publishing.' },
-  'story-feed': { title: 'Katha stories', description: 'Curate an existing book as a feed story. Android wiring is a separate task.' },
+  'story-feed': { title: 'Katha stories', description: 'Create, upload cover artwork, and curate feed stories.' },
   quotes: { title: 'Lock-screen quotes', description: 'Attributed quotations and original reflections. Android wiring is a separate task.' },
   contributions: { title: 'Editorial contributions', description: 'Prepare drafts for review by a shared-library editor.' },
   books:           { title: '📚 Books Library',      description: 'Story books for the app library — open a book to manage its pages.' },
   'add-book':      { title: '➕ Add New Book',       description: 'Create a book with a title, description and cover; add pages right after.' },
   'dated-events':  { title: '🗓️ Dated Events',       description: 'Festivals, Ekadashis and parana timings served to the app\'s calendar and home feed.' },
   'calendar-uploads': { title: 'Calendar manager', description: 'Manage dated observances and scoped editorial timing. /events/dated supplies calendar data.' },
-  'panchang-preview': { title: '🌙 Panchang Preview', description: 'Read-only preview of calculated guidance from the external Panchang service. Separate from editorial Hub events.' },
+  'panchang-preview': { title: '🌙 Panchang', description: 'Create, edit, and manage daily Panchang records in Oracle PostgreSQL.' },
   scriptures:      { title: '📜 Scriptures',         description: 'Downloadable scripture texts with reviewed sources and distribution permissions.' },
   'daily-verses':  { title: '🪷 Daily Verses',       description: 'Curate and schedule the trusted Verse of the Day shown in Bhagwan Bharose.' },
   gallery:    { title: '🖼️ Gallery',           description: 'Browse, filter, and manage all uploaded content.' },
@@ -95,7 +96,7 @@ function DashboardInner() {
           {tab === 'add-book'        && <BookCreateForm onCreated={() => setTab('books')} />}
           {tab === 'dated-events'    && <><CalendarPreview /><DatedEventsManager /></>}
           {tab === 'calendar-uploads' && <><CalendarPreview /><DatedEventsManager /></>}
-          {tab === 'panchang-preview' && <PanchangPreview />}
+          {tab === 'panchang-preview' && <PanchangManager />}
           {tab === 'scriptures'      && <ScripturesManager />}
           {tab === 'daily-verses'    && <><DailyPreview /><DailyVersesManager /></>}
           {tab === 'gallery'    && <GalleryTab />}

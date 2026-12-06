@@ -62,10 +62,13 @@ export default function ScripturesManager() {
         },
         body: JSON.stringify({ id: scripture.id, is_active: next }),
       });
-      if (!res.ok) throw new Error();
-    } catch {
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.message || 'Failed to update the scripture.');
+      }
+    } catch (error) {
       setItems(prev => prev.map(s => (s.id === scripture.id ? { ...s, is_active: scripture.is_active } : s)));
-      showToast('Failed to update the scripture.', 'error');
+      showToast(error instanceof Error ? error.message : 'Failed to update the scripture.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -81,11 +84,14 @@ export default function ScripturesManager() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` },
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.message || 'Failed to delete the scripture.');
+      }
       setItems(prev => prev.filter(s => s.id !== scripture.id));
       showToast('Scripture deleted.');
-    } catch {
-      showToast('Failed to delete the scripture.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to delete the scripture.', 'error');
     } finally {
       setBusyId(null);
     }
