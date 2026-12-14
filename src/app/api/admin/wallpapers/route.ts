@@ -4,6 +4,7 @@ import { ApiError, failure, uuid, pageNumber } from '@/lib/api';
 import { withAdmin } from '@/lib/admin';
 import { NextResponse, NextRequest } from 'next/server';
 import { query } from '@/lib/db';
+import { invalidatePublicMediaCache } from '@/lib/cache';
 
 const wallpapersGateway = createCdnGateway('wallpapers');
 
@@ -12,15 +13,14 @@ const wallpapersGateway = createCdnGateway('wallpapers');
 // ─────────────────────────────────────────────────────────────
 async function handlePOST(req: NextRequest) {
   try {
-    return NextResponse.json(
-      await uploadMedia(
-        await req.formData(),
-        req.headers.get('x-user-id')!,
-        req.headers.get('Idempotency-Key') ?? '',
-        wallpapersGateway,
-      ),
-      { status: 201 },
+    const uploaded = await uploadMedia(
+      await req.formData(),
+      req.headers.get('x-user-id')!,
+      req.headers.get('Idempotency-Key') ?? '',
+      wallpapersGateway,
     );
+    invalidatePublicMediaCache();
+    return NextResponse.json(uploaded, { status: 201 });
   } catch (error) {
     return failure(error);
   }
@@ -40,6 +40,7 @@ async function handleDELETE(req: NextRequest) {
     }
     await query("INSERT INTO media_cleanup(public_id,reason) VALUES ($1,'media_deleted') ON CONFLICT DO NOTHING", [row.public_id]);
     await query('DELETE FROM wallpapers WHERE id=$1', [id]);
+    invalidatePublicMediaCache();
     return NextResponse.json({ message: 'Media removed.', cleanup_pending: true });
   } catch (error) {
     return failure(error);
@@ -69,6 +70,7 @@ async function handlePUT(req: NextRequest) {
        RETURNING *,to_char(visible_date,'YYYY-MM-DD') AS visible_date,to_char(expires_on,'YYYY-MM-DD') AS expires_on`,
       [...Object.values(patch), id],
     );
+    invalidatePublicMediaCache();
     return NextResponse.json(result.rows[0]);
   } catch (error) {
     return failure(error);

@@ -65,7 +65,9 @@ try {
   }
   const testEnv={...process.env,DATABASE_URL:databaseUrl,
     JWT_SECRET:randomUUID()+randomUUID(),HUB_TEST_DATABASE:database,HUB_TEST_RUN_ID:runId,
-    CLOUDINARY_API_KEY:'',CLOUDINARY_API_SECRET:'',CLOUDINARY_CLOUD_NAME:'',NODE_ENV:serve||http?'production':'test'};
+    CLOUDINARY_API_KEY:'',CLOUDINARY_API_SECRET:'',CLOUDINARY_CLOUD_NAME:'',
+    CDN_UPLOAD_URL:'',CDN_UPLOAD_SECRET:'',CDN_DELETE_URL:'',
+    NODE_ENV:serve||http?'production':'test'};
   if(http){
     const httpPort=await new Promise(resolvePort=>{const listener=net.createServer();listener.listen(0,'127.0.0.1',()=>{const value=listener.address().port;listener.close(()=>resolvePort(value));});});
     const origin=`http://127.0.0.1:${httpPort}`;

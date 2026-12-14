@@ -13,11 +13,11 @@
     "migrate": "dotenv -e .env -- node-pg-migrate",
     "seed:admin": "dotenv -e .env -- node scripts/seed-admin.js",
     "test:fixtures": "node scripts/verify-api-fixtures.mjs",
-    "test:http": "node scripts/test-disposable.mjs --http"
+    "test:http": "node scripts/test-disposable.mjs --http",
+    "cleanup:cdn": "dotenv -e .env -- node scripts/cdn-cleanup.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
-    "cloudinary": "^2.7.0",
     "date-fns": "^4.1.0",
     "jose": "^6.0.11",
     "jsonwebtoken": "^9.0.2",

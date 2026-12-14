@@ -12,21 +12,21 @@ Use this as a checklist. Mark completed items with `[x]`.
 
 ### 🔴 HIGH PRIORITY (Week 1)
 
-- [ ] **FIX-001**: Authentication header injection in middleware
-- [ ] **FIX-002**: Add database indexes for hot queries
-- [ ] **FIX-003**: Implement Cloudinary cleanup worker
-- [ ] **FIX-004**: Add file upload validation
-- [ ] **FIX-005**: Fix SQL injection risk in dynamic queries
+- [x] **FIX-001**: Authentication header injection in middleware (`src/middleware.ts`)
+- [x] **FIX-002**: Add database indexes for hot queries (`migrations/1787356813000_add-performance-indexes.js`)
+- [x] **FIX-003**: Implement Oracle CDN cleanup worker (`scripts/cdn-cleanup.mjs`, `migrations/1787356814000_enhance-media-cleanup.js`, `npm run cleanup:cdn`)
+- [x] **FIX-004**: Add file upload validation (`src/lib/cdnUpload.ts` magic bytes + size/MIME checks)
+- [x] **FIX-005**: Fix SQL injection risk in dynamic queries (`src/app/api/admin/categories/route.ts`)
 
 ### 🟡 MEDIUM PRIORITY (Weeks 2-3)
 
-- [ ] **FIX-006**: Implement proper cache headers
-- [ ] **FIX-007**: Add rate limiting
-- [ ] **FIX-008**: Make uploads transactional
-- [ ] **FIX-009**: Add startup environment validation
-- [ ] **FIX-010**: Fix timing attack on login
-- [ ] **FIX-011**: Fix WallpaperManager component field mismatch
-- [ ] **FIX-012**: Add CSRF protection verification
+- [x] **FIX-006**: Implement proper cache headers (`src/lib/cache.ts`, `/api/v1/*`, admin `revalidatePath`)
+- [x] **FIX-007**: Add rate limiting (`src/lib/ratelimit.ts`, `src/middleware.ts`, `/api/auth/login`)
+- [x] **FIX-008**: Make uploads transactional (already handled via ledger-first `inTransaction` + compensating cleanup in `src/lib/mediaUpload.ts`)
+- [x] **FIX-009**: Add startup environment validation (`src/lib/db.ts`)
+- [x] **FIX-010**: Fix timing attack on login (`src/app/api/auth/login/route.ts`)
+- [x] **FIX-011**: Fix WallpaperManager component field mismatch (`src/components/WallpaperManager.tsx`)
+- [x] **FIX-012**: Add CSRF protection verification (verified zero cookie auth in `/api/admin/*`, documented in `docs/AUTHENTICATION.md`)
 
 ### 🟢 LOW PRIORITY (Month 1+)
 
