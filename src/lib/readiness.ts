@@ -1,7 +1,7 @@
 import { query } from './db';
 import { isServiceConfigured } from './panchangClient';
 
-export const CAPABILITIES=['daily-verse','dated-events','wallpaper-categories','media-metadata','scripture-version-hash','book-stories','lock-screen-quotes','panchang-preview'];
+export const CAPABILITIES=['daily-verse','dated-events','wallpaper-categories','media-metadata','scripture-version-hash','book-stories','lock-screen-quotes','panchang','panchang-preview'];
 export async function capabilities(){
   const tables=['daily_verses','daily_assignments','scripture_snapshots','quotes','content_audit','media_uploads'];
   const schema=(await query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND (table_name=ANY($1::text[]) OR table_name IN ('wallpapers','books','dated_events'))",[tables])).rows;

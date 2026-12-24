@@ -24,12 +24,23 @@ function pruneExpired(now: number) {
 
 export function getClientIP(request: Request): string {
   const forwarded = request.headers.get('x-forwarded-for');
-  if (forwarded) {
+  const realIp = request.headers.get('x-real-ip');
+
+  // Only trust x-forwarded-for when the immediate peer is a known CDN/proxy.
+  // In that case the header is set/overwritten by the proxy and the client cannot forge it.
+  // When the peer is the client directly, the header is client-supplied and must be ignored.
+  const isTrustedProxy =
+    request.headers.get('cf-connecting-ip') !== null ||
+    request.headers.get('cf-pseudo-ipv4') !== null ||
+    process.env.TRUSTED_PROXY_IPS?.split(',').map((s) => s.trim()).filter(Boolean).some(
+      (ip) => request.headers.get('x-forwarded-host')?.includes(ip) ?? false
+    );
+
+  if (isTrustedProxy && forwarded) {
     const first = forwarded.split(',')[0]?.trim();
     if (first) return first;
   }
-  const realIp = request.headers.get('x-real-ip')?.trim();
-  if (realIp) return realIp;
+  if (realIp) return realIp.trim();
   return 'unknown';
 }
 
@@ -78,7 +89,9 @@ async function checkUpstashRateLimit(
 /**
  * Sliding/fixed-window rate limiter.
  * Uses Upstash Redis REST API when UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN
- * are configured; otherwise falls back to an in-memory per-instance limiter.
+ * are configured; in production this is mandatory — a missing or failing Redis instance
+ * logs a warning and fails open so legitimate users are not locked out. In non-production
+ * environments the in-memory per-instance fallback is used.
  */
 export async function checkRateLimit(
   bucket: string,
@@ -92,6 +105,21 @@ export async function checkRateLimit(
 
   const upstash = await checkUpstashRateLimit(bucket, key, limit, windowMs);
   if (upstash) return upstash;
+
+  // In production, Upstash is the only enforcement mechanism. An in-memory fallback
+  // is per-instance and does not coordinate across Vercel serverless functions.
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        event: 'rate_limit_upstash_unavailable',
+        bucket,
+        key,
+        at: new Date().toISOString(),
+      }),
+    );
+    return { success: true, limit, remaining: limit, reset: Date.now() + windowMs };
+  }
 
   const now = Date.now();
   pruneExpired(now);

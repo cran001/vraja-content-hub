@@ -30,14 +30,14 @@ Use this as a checklist. Mark completed items with `[x]`.
 
 ### 🟢 LOW PRIORITY (Month 1+)
 
-- [ ] **FIX-013**: Add CORS headers
-- [ ] **FIX-014**: Implement request deduplication
-- [ ] **FIX-015**: Add cascade rules documentation
-- [ ] **FIX-016**: Implement cursor-based pagination
-- [ ] **FIX-017**: Add monitoring/alerting
-- [ ] **FIX-018**: Optimize for read replicas
-- [ ] **FIX-019**: Add integration tests
-- [ ] **FIX-020**: Load testing
+- [x] **FIX-013**: Add CORS headers (`src/lib/cors.ts`, `src/middleware.ts`)
+- [x] **FIX-014**: Implement request deduplication (`src/lib/requestDedup.ts`)
+- [x] **FIX-015**: Add cascade rules documentation (`docs/CASCADE-RULES.md`)
+- [x] **FIX-016**: Implement cursor-based pagination (`src/lib/media.ts`, `src/lib/stories.ts`, `src/lib/cache.ts`)
+- [x] **FIX-017**: Add monitoring/alerting (`src/app/api/health/route.ts`, `src/lib/metrics.ts`, `docs/MONITORING.md`)
+- [x] **FIX-018**: Optimize for read replicas (`src/lib/db.ts` `DATABASE_READ_URL` + `readQuery()`)
+- [x] **FIX-019**: Add integration tests (`tests/integration.test.ts`)
+- [x] **FIX-020**: Load testing (`scripts/load-test.mjs`, `npm run load:test`)
 
 ---
 

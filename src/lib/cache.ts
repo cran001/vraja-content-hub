@@ -36,6 +36,43 @@ export function publicCacheHeaders(kind: PublicCacheKind): Record<string, string
   };
 }
 
+/**
+ * Headers for a public media result, covering both the legacy page/limit path and the
+ * keyset-cursor path (FIX-016). Cursor headers are only emitted for cursor requests.
+ */
+export interface PublicMediaResult {
+  day: string;
+  page: number | null;
+  limit: number;
+  paginated: boolean;
+  cursor: string | null;
+  hasMore: boolean | null;
+  items: unknown[];
+}
+
+export function publicMediaResultHeaders(result: PublicMediaResult, kind: PublicCacheKind): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...publicCacheHeaders(kind),
+    'X-Content-Day': result.day,
+    'X-Content-Timezone': 'Asia/Kolkata',
+  };
+  if (result.page !== null) {
+    // Legacy offset pagination.
+    headers['X-Reconciliation'] = result.paginated ? 'page-only' : 'complete-requested-scope';
+    if (result.paginated) {
+      headers['X-Page'] = String(result.page);
+      headers['X-Limit'] = String(result.limit);
+    }
+  } else if (result.cursor !== null || result.hasMore !== null) {
+    // Keyset cursor pagination.
+    headers['X-Reconciliation'] = 'cursor-page';
+    headers['X-Limit'] = String(result.limit);
+    headers['X-Has-More'] = String(Boolean(result.hasMore));
+    if (result.cursor) headers['X-Next-Cursor'] = result.cursor;
+  }
+  return headers;
+}
+
 /** Safely invalidates public media/category API caches when running inside Next.js. */
 export function invalidatePublicMediaCache(): void {
   const paths = [

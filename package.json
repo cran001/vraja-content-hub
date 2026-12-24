@@ -14,6 +14,7 @@
     "seed:admin": "dotenv -e .env -- node scripts/seed-admin.js",
     "test:fixtures": "node scripts/verify-api-fixtures.mjs",
     "test:http": "node scripts/test-disposable.mjs --http",
+    "load:test": "node scripts/load-test.mjs",
     "cleanup:cdn": "dotenv -e .env -- node scripts/cdn-cleanup.mjs"
   },
   "dependencies": {

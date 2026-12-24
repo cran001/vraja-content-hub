@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { SignJWT } from 'jose';
-import { pool, query } from '../src/lib/db';
+import { closePools, isReadReplicaConfigured, query, readQuery } from '../src/lib/db';
 import * as imports from '../src/app/api/admin/scripture-verses/route';
 import * as protectedRoute from '../src/app/api/admin/test/route';
 import * as mediaAdmin from '../src/app/api/admin/wallpapers/route';
@@ -35,9 +35,12 @@ import * as calendarPreview from '../src/app/api/admin/calendar-preview/route';
 import * as darshanApi from '../src/app/api/v1/darshan/route';
 import * as artApi from '../src/app/api/v1/events/route';
 import * as sponsorsApi from '../src/app/api/v1/sponsors/route';
+import { getMetrics, observeRequest, observeRouteTiming, resetMetrics } from '../src/lib/metrics';
 import * as booksApi from '../src/app/api/v1/books/route';
 import * as capabilitiesApi from '../src/app/api/capabilities/route';
 import * as dailyAdmin from '../src/app/api/admin/daily-verses/route';
+import * as healthApi from '../src/app/api/health/route';
+import { inFlightDedupCount, withRequestDedup } from '../src/lib/requestDedup';
 const validator=new Ajv({allErrors:true});
 const exported: {file:string;schema:string;status:number}[]=[];
 async function fixture(name:string,schema:string,payload:unknown,raw?:string,status=200){
@@ -66,7 +69,7 @@ before(async () => {
   auth = await token(actor);
   await fixture('categories-empty','CategoryList',await (await categories.GET(request('/api/v1/wallpaper-categories'))).json());
 });
-after(async()=>{if(exported.length)await writeFile(resolve('docs/fixtures/manifest.json'),JSON.stringify({synthetic:true,description:'Disposable route responses. Never import as devotional content.',items:exported},null,2)+'\n');await pool.end();});
+after(async()=>{if(exported.length)await writeFile(resolve('docs/fixtures/manifest.json'),JSON.stringify({synthetic:true,description:'Disposable route responses. Never import as devotional content.',items:exported},null,2)+'\n');await closePools();});
 async function token(id: string, expiry = '1h') {
   return new SignJWT({ userId: id }).setProtectedHeader({ alg: 'HS256' }).setExpirationTime(expiry)
     .sign(new TextEncoder().encode(process.env.JWT_SECRET));
@@ -417,4 +420,159 @@ test('a failed second image leaves no partial media batch and errors remain dist
   assert.equal(serverError.status,500);await fixture('server-failure','Error',await serverError.json(),undefined,500);
   const stale=await storyApi.GET(request('/api/v1/stories?page=2&snapshot=outdated'));
   assert.equal(stale.status,409);await fixture('stale-snapshot','Error',await stale.json(),undefined,409);
+});
+
+test('FIX-019: cursor pagination walks wallpapers and stories across pages without skipping ties', async () => {
+  const sharedTs = '2026-09-08T12:00:00.000Z';
+  const wIds: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const id = (await query(
+      `INSERT INTO wallpapers(name,content_type,is_sponsor,public_id,original_url,thumbnail_url,publication_state,created_at)
+       VALUES ($1,'wallpaper',false,$2,'https://example.invalid/w.png','https://example.invalid/wt.png','published',$3::timestamptz) RETURNING id`,
+      [`Cursor wallpaper ${i}`, `test/cursor-w-${i}`, sharedTs],
+    )).rows[0].id;
+    wIds.push(id);
+  }
+  const wp1 = await wallpapers.GET(request('/api/v1/wallpapers?cursor=&limit=2'));
+  assert.equal(wp1.status, 200);
+  assert.equal(wp1.headers.get('X-Reconciliation'), 'cursor-page');
+  assert.equal(wp1.headers.get('X-Has-More'), 'true');
+  const nextWCursor = wp1.headers.get('X-Next-Cursor');
+  assert.ok(nextWCursor);
+  const wItems1 = await wp1.json() as Array<{ id: string }>;
+  assert.equal(wItems1.length, 2);
+
+  const wp2 = await wallpapers.GET(request(`/api/v1/wallpapers?cursor=${encodeURIComponent(nextWCursor)}&limit=2`));
+  assert.equal(wp2.status, 200);
+  const wItems2 = await wp2.json() as Array<{ id: string }>;
+  const seenW = new Set([...wItems1.map(r => r.id), ...wItems2.map(r => r.id)]);
+  for (const id of wIds) assert.ok(seenW.has(id), `Expected wallpaper ${id} across cursor pages`);
+  assert.equal((await wallpapers.GET(request('/api/v1/wallpapers?cursor=not-valid'))).status, 400);
+  assert.equal((await wallpapers.GET(request(`/api/v1/wallpapers?cursor=${encodeURIComponent(nextWCursor)}&page=1`))).status, 400);
+
+  // Stories cursor pagination with equal sort_order and equal published_on tie-breakers
+  const sDay = indiaDate();
+  const sIds: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const id = (await query(
+      `INSERT INTO books(title,is_story,is_active,publication_state,published_on,sort_order,story_body)
+       VALUES ($1,true,true,'published',$2::date,10,'Synthetic cursor story body.') RETURNING id`,
+      [`Cursor story ${i}`, sDay],
+    )).rows[0].id;
+    sIds.push(id);
+  }
+  const sp1 = await storyApi.GET(request('/api/v1/stories?cursor=&limit=2'));
+  assert.equal(sp1.status, 200);
+  const sBody1 = await sp1.json() as { items: Array<{ id: string }>; cursor: string | null; hasMore: boolean; reconciliation: string };
+  assert.equal(sBody1.reconciliation, 'cursor-page');
+  assert.equal(sBody1.hasMore, true);
+  assert.ok(sBody1.cursor);
+  assert.equal(sp1.headers.get('X-Next-Cursor'), sBody1.cursor);
+
+  const sp2 = await storyApi.GET(request(`/api/v1/stories?cursor=${encodeURIComponent(sBody1.cursor)}&limit=2`));
+  assert.equal(sp2.status, 200);
+  const sBody2 = await sp2.json() as { items: Array<{ id: string }>; cursor: string | null; hasMore: boolean };
+  const seenS = new Set([...sBody1.items.map(r => r.id), ...sBody2.items.map(r => r.id)]);
+  for (const id of sIds) assert.ok(seenS.has(id), `Expected story ${id} across cursor pages`);
+  assert.equal(sBody2.hasMore, false);
+  assert.equal(sp2.headers.get('X-Last-Cursor'), 'true');
+  assert.equal((await storyApi.GET(request('/api/v1/stories?cursor=bad'))).status, 400);
+
+  // Story cursor rejects stale snapshot when story feed changes.
+  await query("UPDATE books SET is_active=false WHERE id=$1", [sIds[0]]);
+  assert.equal((await storyApi.GET(request(`/api/v1/stories?cursor=${encodeURIComponent(sBody1.cursor)}&limit=2`))).status, 409);
+});
+
+test('FIX-019: requestDedup coalesces in-flight calls, does not cache completed reads, and cleans up errors', async () => {
+  let executions = 0;
+  const work = async () => {
+    executions += 1;
+    await new Promise(r => setTimeout(r, 20));
+    return { run: executions };
+  };
+  const [a, b] = await Promise.all([
+    withRequestDedup('unit:dedup:ok', work),
+    withRequestDedup('unit:dedup:ok', work),
+  ]);
+  assert.equal(executions, 1);
+  assert.deepEqual(a, { run: 1 });
+  assert.deepEqual(b, { run: 1 });
+  assert.equal(inFlightDedupCount(), 0);
+
+  // Subsequent sequential call must run fresh (no response caching).
+  const c = await withRequestDedup('unit:dedup:ok', work);
+  assert.equal(executions, 2);
+  assert.deepEqual(c, { run: 2 });
+  assert.equal(inFlightDedupCount(), 0);
+
+  // Errors clean up without leaving stale entries.
+  await assert.rejects(() => withRequestDedup('unit:dedup:err', async () => { throw new Error('boom'); }), /boom/);
+  assert.equal(inFlightDedupCount(), 0);
+});
+
+test('FIX-019: health endpoint reports DB pool, metrics counters, and read-replica routing stays safe', async () => {
+  resetMetrics();
+  observeRequest(503);
+  observeRequest(429);
+  const res = await healthApi.GET(new Request('http://localhost/api/health'));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  const body = await res.json() as {
+    status: string;
+    db: string;
+    dbPool: { primary: { total: number; idle: number; waiting: number }; readReplica: { configured: boolean } };
+    metrics: { requests: number; errors: number; rateLimited: number; errorRate: number; dbLastCheckedAt: string | null };
+  };
+  assert.equal(body.status, 'ok');
+  assert.equal(body.db, 'connected');
+  assert.equal(typeof body.dbPool?.primary?.total, 'number');
+  assert.equal(typeof body.dbPool?.primary?.idle, 'number');
+  assert.equal(typeof body.dbPool?.primary?.waiting, 'number');
+  assert.equal(body.dbPool?.readReplica?.configured, isReadReplicaConfigured());
+  assert.equal(body.metrics.errors, 1);
+  assert.equal(body.metrics.rateLimited, 1);
+  assert.ok(body.metrics.requests >= 3);
+  assert.ok(body.metrics.dbLastCheckedAt);
+  assert.equal(getMetrics().requests, body.metrics.requests);
+  const booksRes = await booksApi.GET(request('/api/v1/books'));
+  assert.equal(booksRes.status, 200);
+  assert.equal(getMetrics().requests, body.metrics.requests + 1);
+  assert.equal((await readQuery('SELECT 1 AS ok')).rows[0].ok, 1);
+
+  // Structured slow-request log fires at or above threshold without breaking fast requests.
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (msg?: unknown) => { warnings.push(String(msg)); };
+  try {
+    observeRouteTiming('/api/v1/wallpapers', 200, 12);
+    observeRouteTiming('/api/v1/wallpapers', 200, 2500);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(warnings.length, 1);
+  const slow = JSON.parse(warnings[0]) as { event: string; route: string; status: number; ms: number };
+  assert.equal(slow.event, 'slow_request');
+  assert.equal(slow.route, '/api/v1/wallpapers');
+  assert.equal(slow.status, 200);
+  assert.equal(slow.ms, 2500);
+});
+
+test('FIX-019: CASCADE-RULES.md matches live PostgreSQL foreign-key delete rules', async () => {
+  const cascadeDoc = await readFile(resolve('docs/CASCADE-RULES.md'), 'utf8');
+  const fks = (await query(`
+    SELECT conrelid::regclass::text AS tbl, a.attname AS col, confrelid::regclass::text AS ref_tbl, c.confdeltype
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace
+    ORDER BY tbl, col
+  `)).rows as Array<{ tbl: string; col: string; ref_tbl: string; confdeltype: string }>;
+  const codeToLabel: Record<string, string> = { c: 'CASCADE', n: 'SET NULL', r: 'RESTRICT', a: 'RESTRICT' };
+  assert.ok(fks.length >= 15);
+  for (const fk of fks) {
+    const escaped = `${fk.tbl}.${fk.col}`;
+    const line = cascadeDoc.split('\n').find(l => l.includes(`\`${escaped}\``));
+    assert.ok(line, `docs/CASCADE-RULES.md missing row for ${escaped}`);
+    const expected = codeToLabel[fk.confdeltype];
+    assert.ok(expected && line.includes(`**${expected}**`), `CASCADE-RULES.md mismatch for ${escaped}: expected ${expected}, got line: ${line}`);
+  }
 });

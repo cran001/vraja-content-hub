@@ -1,4 +1,4 @@
-import { query } from './db';
+import { readQuery } from './db';
 import { ApiError, indiaDate } from './api';
 import { isSupportedLocale } from './dailyVerses';
 import { addDays, isIsoDate, toDatedEventPayload } from './datedEvents';
@@ -12,7 +12,7 @@ export async function datedEventSelection(params: URLSearchParams) {
   for (const field of ['location','timezone','region','tradition']) if ((params.get(field)?.length??0)>255) throw new ApiError(400,`Invalid ${field}.`);
   const timezone=params.get('timezone');
   if (timezone) { try { new Intl.DateTimeFormat('en',{timeZone:timezone}).format(); } catch {throw new ApiError(400,'Invalid timezone.');} }
-  const rows=(await query(`SELECT * FROM dated_events WHERE is_active AND publication_state='published'
+  const rows=(await readQuery(`SELECT * FROM dated_events WHERE is_active AND publication_state='published'
     AND NOT cancelled AND event_date BETWEEN $1::date AND $2::date
     AND (applicability='global' OR (applicability='location' AND scope_key=$3)
       OR (applicability='region' AND scope_key=$4) OR (applicability='tradition' AND scope_key=$5))

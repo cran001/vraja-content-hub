@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile, readFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,11 +16,24 @@ const runId = randomUUID();
 const runDir = join(root, runId);
 await mkdir(runDir);
 await writeFile(join(runDir, 'DISPOSABLE.json'), JSON.stringify({ runId, purpose: 'hub integration tests' }));
-const pgBin = process.env.HUB_TEST_PG_BIN ?? (process.platform === 'win32' ? 'C:/Program Files/PostgreSQL/16/bin' : '/usr/lib/postgresql/16/bin');
+const defaultPgBin = () => {
+  if (process.platform === 'win32') return 'C:/Program Files/PostgreSQL/16/bin';
+  if (process.platform === 'darwin') {
+    for (const candidate of ['/opt/homebrew/opt/postgresql@16/bin', '/usr/local/opt/postgresql@16/bin']) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return '/usr/lib/postgresql/16/bin';
+};
+const pgBin = process.env.HUB_TEST_PG_BIN ?? defaultPgBin();
 const bin = name => join(pgBin, name + (process.platform === 'win32' ? '.exe' : ''));
 function run(name, args) {
   // A Windows postmaster can inherit pipe handles. Never capture pg_ctl's stdio.
+  // On macOS/Homebrew the postmaster aborts startup ("FATAL: postmaster became
+  // multithreaded") when the inherited locale is empty/invalid. Pin a valid C locale
+  // for initdb and pg_ctl so the disposable cluster starts under any ambient env.
   const result = spawnSync(bin(name), args, { windowsHide: true, encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
     stdio: name === 'pg_ctl' ? 'ignore' : 'pipe', timeout: 60000 });
   if (result.status !== 0) throw new Error(`${name} failed: ${result.stderr || result.error?.message || result.stdout}`);
 }

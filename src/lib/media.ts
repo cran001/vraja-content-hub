@@ -1,9 +1,30 @@
-import { query } from './db';
-import { ApiError, pageNumber, requestedDay, uuid } from './api';
+import { query, readQuery } from './db';
+import { ApiError, pageNumber, requestedDay, uuid, UUID } from './api';
 import { isIsoDate } from './datedEvents';
 import { isSupportedLocale } from './dailyVerses';
 
 export const MEDIA_TYPES = ['wallpaper', 'darshan', 'event', 'sponsor'];
+
+/**
+ * FIX-016 — keyset (cursor) pagination for media lists.
+ *
+ * Cursors are base64url-encoded JSON of the last row's (created_at, id) key, which matches
+ * the ORDER BY (created_at DESC, id). A cursor and page/offset are mutually exclusive; a
+ * cursor always uses the limit (default 100, max 500). The cursor is the stable, indexable
+ * path (idx_wallpapers_created_desc); page/offset remains for legacy consumers.
+ */
+export function encodeMediaCursor(row: { keyset_ts: string; id: string }): string {
+  return Buffer.from(JSON.stringify({ t: row.keyset_ts, i: row.id }), 'utf8').toString('base64url');
+}
+export function parseMediaCursor(value: string): { ts: string; id: string } {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { t?: unknown; i?: unknown };
+    if (!parsed || typeof parsed.t !== 'string' || !parsed.t || typeof parsed.i !== 'string' || !UUID.test(parsed.i)) throw new Error('bad cursor');
+    return { ts: parsed.t, id: parsed.i };
+  } catch {
+    throw new ApiError(400, 'Invalid cursor.');
+  }
+}
 const textFields: Record<string, number> = { name: 255, title: 255, description: 5000, deity: 255,
   temple: 255, location: 500, credit: 500, source_name: 500, source_url: 2048, provenance: 5000,
   alt_text: 1000, translator: 500, edition: 500 };
@@ -86,31 +107,78 @@ export async function publicMedia(params: URLSearchParams, fixedType?: string) {
   const type = fixedType ?? params.get('content_type') ?? 'wallpaper';
   if (!MEDIA_TYPES.includes(type)) throw new ApiError(400, 'Invalid content_type.');
   const day = requestedDay(params.get('date'));
-  const page = pageNumber(params.get('page'), 1);
   const limit = pageNumber(params.get('limit'), 100, 500);
-  const paginated=params.has('page')||params.has('limit');
+  const cursorParam = params.get('cursor');
+  // A cursor replaces page/offset. limit is still honored to size the page; page is not.
+  if (cursorParam && params.has('page')) {
+    throw new ApiError(400, 'Use either cursor or page, not both.');
+  }
+  const useCursor = cursorParam !== null;
+  const keyset = useCursor && cursorParam ? parseMediaCursor(cursorParam) : null;
   const categoryId = params.get('category_id');
   const legacy = params.get('category');
   if (categoryId && legacy) throw new ApiError(400, 'Use either category_id or category.');
   let category: string | null = categoryId ? uuid(categoryId, 'category_id') : null;
   if (legacy !== null) {
     if (!legacy.trim() || legacy.length > 255) throw new ApiError(400, 'Invalid category.');
-    const rows = (await query('SELECT id FROM categories WHERE slug=$1 OR name=$1', [legacy])).rows;
+    const rows = (await readQuery('SELECT id FROM categories WHERE slug=$1 OR name=$1', [legacy])).rows;
     if (rows.length > 1) throw new ApiError(400, 'Ambiguous legacy category. Use category_id.');
-    if (!rows.length) return { day, items: [], page, limit, paginated };
+    // A known-but-empty category scope is a successful empty result, not an error.
+    if (!rows.length) {
+      return useCursor
+        ? { day, items: [], page: null, limit, paginated: true, cursor: null, hasMore: false }
+        : { day, items: [], page: null, limit, paginated: false, cursor: null, hasMore: false };
+    }
     category = rows[0].id;
   }
-  const { rows } = await query(`${CATEGORY_TREE}
+
+  // Parameter layout: $1 day, $2 type, $3 is_sponsor, $4 category (null-safe),
+  // optional $5/$6 keyset (when cursor is supplied), followed by limit (and offset for legacy path).
+  const where: string[] = [
+    `${MEDIA_VISIBLE} AND w.content_type=$2 AND w.is_sponsor=$3`,
+    '($4::uuid IS NULL OR w.category_id IN (SELECT id FROM tree WHERE $4::uuid=ANY(path)))',
+  ];
+  const values: unknown[] = [day, type, type === 'sponsor', category];
+  if (keyset) {
+    values.push(keyset.ts, keyset.id);
+    where.push(`(w.created_at < $5::timestamptz OR (w.created_at = $5::timestamptz AND w.id > $6::uuid))`);
+  }
+
+  const selectSql = `${CATEGORY_TREE}
     SELECT w.*, to_char(w.visible_date,'YYYY-MM-DD') AS visible_date,
       to_char(w.expires_on,'YYYY-MM-DD') AS expires_on,
       c.name AS category_name,c.level AS category_level,p.id AS parent_category_id,p.name AS parent_category_name,
       g.name AS grandparent_category_name
     FROM wallpapers w LEFT JOIN categories c ON c.id=w.category_id
       LEFT JOIN categories p ON p.id=c.parent_id LEFT JOIN categories g ON g.id=p.parent_id
-    WHERE ${MEDIA_VISIBLE} AND w.content_type=$2 AND w.is_sponsor=$3
-      AND ($4::uuid IS NULL OR w.category_id IN (SELECT id FROM tree WHERE $4::uuid=ANY(path)))
-    ORDER BY w.created_at DESC,w.id LIMIT $5 OFFSET $6`, [day, type, type === 'sponsor', category, paginated?limit:null, (page-1)*limit]);
-  return { day, page, limit, paginated, items: rows.map(publicMediaRow) };
+    WHERE ${where.join(' AND ')}`;
+
+  if (useCursor) {
+    // Fetch limit+1 to learn whether another page exists, then slice it off.
+    const limitParam = `$${values.length + 1}`;
+    const { rows } = await readQuery(`${selectSql} ORDER BY w.created_at DESC,w.id LIMIT ${limitParam}`, [...values, limit + 1]);
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    const items = pageRows.map(publicMediaRow);
+    const last = pageRows[pageRows.length - 1];
+    // created_at comes back as a Date (timestamptz); toISOString() round-trips cleanly into ::timestamptz.
+    const lastTs = last ? (last.created_at instanceof Date ? last.created_at.toISOString() : String(last.created_at)) : null;
+    const cursor = hasMore && last && lastTs
+      ? encodeMediaCursor({ keyset_ts: lastTs, id: String(last.id) })
+      : null;
+    return { day, page: null, limit, paginated: true, cursor, hasMore, items };
+  }
+
+  // Legacy offset path — unchanged semantics for page/limit consumers.
+  const page = pageNumber(params.get('page'), 1);
+  const paginated = params.has('page') || params.has('limit');
+  const limitParam = `$${values.length + 1}`;
+  const offsetParam = `$${values.length + 2}`;
+  const { rows } = await readQuery(
+    `${selectSql} ORDER BY w.created_at DESC,w.id LIMIT ${limitParam} OFFSET ${offsetParam}`,
+    [...values, paginated ? limit : null, (page - 1) * limit],
+  );
+  return { day, page, limit, paginated, cursor: null, hasMore: null, items: rows.map(publicMediaRow) };
 }
 export function publicMediaRow(row: Record<string, unknown>) {
   const { author_id: _author, reviewer_notes: _notes, upload_key: _key, ...safe } = row;
